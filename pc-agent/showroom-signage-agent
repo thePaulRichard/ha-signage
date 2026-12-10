@@ -97,6 +97,9 @@ class Watcher(threading.Thread):
         if self.path is None:
             return {"state": "off"}
         position = self.position + (0 if self.paused else time.time() - self.since)
+        pos = mpv("get_property", "time-pos")  # mpv's own: right after an agent restart or a seek too
+        if isinstance(pos, (int, float)):
+            position = float(pos)
         duration = mpv("get_property", "duration")
         if not duration:  # pictures: mpv shows them for image-display-duration
             duration = float(self.settings().get("PICTURE_SECONDS", 0)) or None
@@ -125,7 +128,9 @@ class Watcher(threading.Thread):
     def follow(self):
         with socket.socket(socket.AF_UNIX) as sock:
             sock.connect(SOCK)
-            for i, prop in enumerate(("path", "pause"), start=1):
+            # duration too: when a file starts mpv doesn't know its length yet, so the first
+            # status falls back to PICTURE_SECONDS (a 5-minute video showed as 0:30 in HA)
+            for i, prop in enumerate(("path", "pause", "duration"), start=1):
                 sock.sendall((json.dumps({"command": ["observe_property", i, prop]}) + "\n").encode())
             for line in sock.makefile():
                 msg = json.loads(line)
@@ -140,6 +145,8 @@ class Watcher(threading.Thread):
                     else:
                         self.since = now
                     self.paused = bool(msg.get("data"))
+                elif msg["name"] == "duration" and msg.get("data"):
+                    pass  # the length is known now: send it with the current position
                 else:
                     continue
                 if self.path:
